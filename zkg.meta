@@ -1,0 +1,9 @@
+[package]
+description = Detection for CVE-2026-99362 (Linux nfsd NFSv4.1 SEQUENCE slot reply-cache overflow): Spicy parser for NFSv4 COMPOUND headers on 2049/tcp; notices for small CREATE_SESSION cached-reply sizes, tagged cachethis SEQUENCE, the combined request shape, REP_TOO_BIG rejections and no-reply outcomes. Also writes nfs_version.log, an inventory of NFS servers, each row marked as confirmed by a server reply or not: versions, security flavors, companion RPC programs and NFSv4.1 server/client identity. Log only.
+script_dir = scripts
+plugin_dir = build
+build_command = ./build.sh
+test_command = cd tests && btest -d
+version = 1.0.0
+tags = linux, kernel, nfs, nfsv3, nfsv4, nfsd, rpc, inventory, spicy, cve-2026-99362
+depends = zeek >=7.0.0

@@ -1,0 +1,40 @@
+# CVE-2026-99362 detection analyzer, also feeding the nfs_version.log inventory
+# (see nfs4det.spicy for sources).
+
+protocol analyzer NFS4Det over TCP:
+    parse originator with NFS4Det::Calls,
+    parse responder with NFS4Det::Replies,
+    port 2049/tcp;
+
+# One event per NFSv4 COMPOUND call (prog 100003, vers 4, proc 1).
+on NFS4Det::Compound -> event NFS4Det::compound_call($conn, self.xid, self.minorversion,
+    self.taglen, self.numops, self.first_op, self.second_op, self.cachethis,
+    self.has_cs, self.cs_maxresp_cached, self.cs_maxresp, self.cs_maxreq);
+
+# Replies only for SEQUENCE calls with sa_cachethis set and a non-empty tag.
+# reply_stat/accept_stat non-zero leave status = 0xffffffff.
+on NFS4Det::ReplyInfo if ( self.is_flagged ) -> event NFS4Det::flagged_reply($conn, self.xid, self.reply_stat, self.status);
+
+# Once per connection per RPC program/version/minorversion/credential flavor, when the
+# server first answers such a call successfully (never from a call alone).
+# minor = 4294967295 when not a readable NFSv4 COMPOUND (NFSv3, NFSv4 NULL, krb5p);
+# auth = 4294967295 for a NULL call with AUTH_NONE (a ping); gss_service is the
+# RPCSEC_GSS service (1 none, 2 integrity, 3 privacy), 0 for other flavors.
+on NFS4Det::ReplyInfo if ( self.confirmed ) -> event NFS4Det::rpc_version($conn, self.prog, self.vers, self.minor, self.auth, self.gss_service);
+
+# Once per connection per combination, as soon as the client sends such a call. On its
+# own this proves nothing about the server; see rpc_version and rpc_refused.
+on NFS4Det::CallHdr if ( self.is_new ) -> event NFS4Det::rpc_call($conn, self.prog, self.vers, self.minor, self.auth, self.gss_service);
+
+# The server answered the first call of a combination but refused it (MSG_DENIED, an
+# accept_stat other than SUCCESS, or NFS4ERR_MINOR_VERS_MISMATCH).
+on NFS4Det::ReplyInfo if ( self.refused ) -> event NFS4Det::rpc_refused($conn, self.prog, self.vers, self.minor, self.auth, self.gss_service);
+
+# Client identification: EXCHANGE_ID (NFSv4.1+) or SETCLIENTID (NFSv4.0) as first op.
+# This is what the client sent; it is not checked against the reply.
+on NFS4Det::Compound if ( self.has_client ) -> event NFS4Det::client_id($conn, self.client_owner,
+    self.client_impl_domain, self.client_impl_name);
+
+# Server identification from a successful EXCHANGE_ID reply.
+on NFS4Det::ReplyInfo if ( self.has_server ) -> event NFS4Det::server_id($conn, self.flags, self.major_id,
+    self.scope, self.impl_domain, self.impl_name);

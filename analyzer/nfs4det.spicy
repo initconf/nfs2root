@@ -1,0 +1,487 @@
+# CVE-2026-99362 detection: minimal NFSv4.x COMPOUND header parser over ONC RPC/TCP.
+# Also feeds nfs_version.log (NFS server inventory): RPC program/version/credential
+# flavor confirmed by the server's reply, and EXCHANGE_ID / SETCLIENTID identification.
+#
+# Sources:
+#   RFC 8881 (rfc-editor.org/rfc/rfc8881.txt, fetched 2026-11-25T23:5xZ):
+#     COMPOUND4args 20599, opcodes 20472-20484 (BIND_CONN_TO_SESSION=41, EXCHANGE_ID=42,
+#     CREATE_SESSION=43, SEQUENCE=53), channel_attrs4 26142, CREATE_SESSION4args 26156,
+#     SEQUENCE4args 27994, NFS4ERR_REP_TOO_BIG=10066 / _TO_CACHE=10067 (17772-17774).
+#   RFC 5531 ONC RPC call/reply headers; RFC 5531 sec. 11 record marking.
+#   Inventory details (added 2026-12-04; layouts checked against the RFC text fetched
+#   from rfc-editor.org that day, line numbers in the .txt): RFC 8881 client_owner4 1124,
+#   server_owner4 1352, nfs_impl_id4 4594, state_protect_ops4 25310, state_protect4_a
+#   25329, EXCHANGE_ID4args 25338, state_protect4_r 25356, EXCHANGE_ID4resok 25365,
+#   EXCHGID4_FLAG_USE_* 25301, COMPOUND4res 20721, NFS4ERR_MINOR_VERS_MISMATCH=10021
+#   (17720); RFC 7530 nfs_client_id4 1297, SETCLIENTID4args 16143 (op 35); RFC 2203
+#   rpc_gss_proc_t 188, rpc_gss_service_t 197, rpc_gss_cred_t 213, rpc_gss_integ_data
+#   583, rpc_gss_data_t 592; RFC 5531 auth_flavor 465, accept_stat 600, accepted_reply
+#   746; RFC 9289 sec. 7.1 AUTH_TLS=7.
+#   Error recovery (&synchronize, %synced, confirm) per the Spicy manual, "Error
+#   Recovery" in doc/programming/parsing.rst of the Spicy shipped with Zeek 9.0.
+#   Cross-checked with Wireshark's dissector (tshark) on tests/Traces/inventory.pcap and
+#   on the NFSv3 trace from Zeek's test suite (testing/btest/Traces/nfs/nfs_base.pcap).
+#   Not yet run against real NFSv4.1 or RPCSEC_GSS traffic.
+#   Linux nfsd (master 4dce97c6 / ebb7a8dc): NFSD4_MAX_TAGLEN=128 (xdr4.h:45),
+#     NFSD_MIN_HDR_SEQ_SZ=80 (nfs4state.c:2304).
+#
+# Parses only call headers (with credential and verifier, at most 400 bytes each) and
+# the first one or two COMPOUND operations; every record body is skipped after that, so
+# READ/WRITE payloads are never buffered. Two bounded exceptions: the arguments of an
+# EXCHANGE_ID / SETCLIENTID call in a record of at most MAX_ID_RECORD bytes, and the
+# first MAX_REPLY bytes of a reply that is wanted (see ReplyInfo).
+# Limitations: assumes one RPC message per record fragment (true for Linux clients;
+# a continuation fragment does not match the record header pattern and is skipped by
+# resynchronization); does not see
+# RPC-over-TLS or RPCSEC_GSS privacy (krb5p) payloads. RPCSEC_GSS integrity (krb5i)
+# is read through by skipping the 8-byte rpc_gss_integ_data prefix.
+
+module NFS4Det;
+
+import spicy;
+
+# Shared between the two directions of one connection: xids of SEQUENCE calls with
+# sa_cachethis set and a non-empty COMPOUND tag, so their replies can be reported.
+type Ctx = struct {
+    flagged: set<uint32>;
+    # (prog, vers, minorversion, auth flavor, GSS service) combinations already
+    # reported on this connection (the server answered one such call successfully);
+    # capped at MAX_SEEN entries.
+    seen: set<tuple<uint32, uint32, uint32, uint32, uint32>>;
+    # The same combinations as sent by the client, whatever the server did with them
+    # (reported once each as a call sighting); capped at MAX_SEEN entries.
+    called: set<tuple<uint32, uint32, uint32, uint32, uint32>>;
+    # Calls whose reply is wanted, by xid: the first calls of a combination not yet in
+    # seen, EXCHANGE_ID calls, and flagged calls wrapped in RPCSEC_GSS integrity.
+    # Emptied when it reaches MAX_CALLS entries (replies not captured, or lost).
+    calls: map<uint32, CallInfo>;
+};
+
+type CallInfo = struct {
+    prog: uint32;
+    vers: uint32;
+    minor: uint32;
+    auth: uint32;
+    gss_service: uint32;
+    # The combination was not in seen when the call was made.
+    unseen: bool;
+    # Arguments and results wrapped in rpc_gss_integ_data.
+    integ: bool;
+    # Readable NFSv4 COMPOUND: results start with the COMPOUND status.
+    compound: bool;
+    # First operation is EXCHANGE_ID.
+    exid: bool;
+};
+
+const MAX_SEEN: uint64 = 64;
+const MAX_CALLS: uint64 = 256;
+# Bytes of a wanted reply that are decoded; the rest of the record is skipped.
+const MAX_REPLY: uint32 = 8192;
+const NFS4ERR_MINOR_VERS_MISMATCH: uint32 = 10021;
+# EXCHANGE_ID / SETCLIENTID records larger than this are not decoded (never buffered).
+const MAX_ID_RECORD: uint32 = 8192;
+
+# Bounds-checked XDR readers over an in-memory buffer. They never raise: on short or
+# oversized input they set ok = False and return an empty value, so a malformed
+# identification message cannot stop the parser.
+function get32(b: bytes, inout off: uint64, inout ok: bool) : uint32 {
+    if ( ! ok || off + 4 > |b| ) {
+        ok = False;
+        return 0;
+    }
+    local v = cast<uint32>(b.sub(off, off + 4).to_uint(spicy::ByteOrder::Big));
+    off += 4;
+    return v;
+}
+
+function skipn(b: bytes, inout off: uint64, inout ok: bool, n: uint64) {
+    if ( ! ok || off + n > |b| )
+        ok = False;
+    else
+        off += n;
+}
+
+function getopaque(b: bytes, inout off: uint64, inout ok: bool, maxlen: uint32) : bytes {
+    local n = get32(b, off, ok);
+    if ( ! ok || n > maxlen || off + n > |b| ) {
+        ok = False;
+        return b"";
+    }
+    local v = b.sub(off, off + n);
+    off += pad4(n);
+    return v;
+}
+
+# state_protect4_a / state_protect4_r: SP4_NONE (0) is void, SP4_MACH_CRED (1) is two
+# bitmap4s; SP4_SSV (2) is not decoded.
+function skip_state_protect(b: bytes, inout off: uint64, inout ok: bool) {
+    local how = get32(b, off, ok);
+    if ( how == 0 )
+        return;
+    if ( how != 1 ) {
+        ok = False;
+        return;
+    }
+    local n = get32(b, off, ok);
+    skipn(b, off, ok, cast<uint64>(n) * 4);
+    n = get32(b, off, ok);
+    skipn(b, off, ok, cast<uint64>(n) * 4);
+}
+
+function pad4(n: uint32) : uint64 {
+    return ((cast<uint64>(n) + 3) / 4) * 4;
+}
+
+# Each direction is a sequence of record-marked RPC messages. A record that does not
+# start like the message expected in that direction, a lost packet, or a connection
+# picked up mid-stream is not fatal: the parser searches forward for the next record
+# header (&synchronize) and carries on from there.
+public type Calls = unit {
+    %context = Ctx;
+    : (CallRecord(self.context()) &synchronize)[];
+    on %synced { confirm; }
+};
+
+public type Replies = unit {
+    %context = Ctx;
+    : (ReplyRecord(self.context()) &synchronize)[];
+    on %synced { confirm; }
+};
+
+function be32(b: bytes, off: uint64) : uint32 {
+    return cast<uint32>(b.sub(off, off + 4).to_uint(spicy::ByteOrder::Big));
+}
+
+# Bytes of the record left after the first n, 0 if the record is shorter than that
+# (the body then fails to parse and the parser resynchronizes).
+function rest(reclen: uint32, n: uint32) : uint32 {
+    if ( reclen < n )
+        return 0;
+    return reclen - n;
+}
+
+type CallRecord = unit(ctx: Ctx&) {
+    # Record mark (fragment length below 32 MB), xid, msg_type CALL (0), rpcvers 2.
+    # Also what the parser searches for when resynchronizing.
+    hdr: /[\x00\x80][\x00\x01][\x00-\xff]{6}\x00\x00\x00\x00\x00\x00\x00\x02/;
+    body: Call(ctx, be32(self.hdr, 0) & 0x7fffffff, be32(self.hdr, 4)) &size=rest(be32(self.hdr, 0) & 0x7fffffff, 12);
+};
+
+type ReplyRecord = unit(ctx: Ctx&) {
+    # Record mark (last fragment, length below 32 MB), xid, msg_type REPLY (1),
+    # reply_stat MSG_ACCEPTED (0) or MSG_DENIED (1). Also the resynchronization pattern;
+    # the last-fragment bit is required here because reply streams carry file data, in
+    # which a looser pattern would match by chance.
+    hdr: /\x80[\x00\x01][\x00-\xff]{6}\x00\x00\x00\x01\x00\x00\x00[\x00\x01]/;
+    body: Reply(ctx, be32(self.hdr, 0) & 0x7fffffff, be32(self.hdr, 4), be32(self.hdr, 12)) &size=rest(be32(self.hdr, 0) & 0x7fffffff, 12);
+};
+
+type OpaqueAuth = unit {
+    flavor: uint32;
+    len: uint32 &requires=($$ <= 400);
+    body: bytes &size=pad4(self.len);
+};
+
+type Call = unit(ctx: Ctx&, reclen: uint32, xid: uint32) {
+    hdr: CallHdr(ctx, xid, reclen);
+    : skip bytes &eod;
+};
+
+type CallHdr = unit(ctx: Ctx&, xid: uint32, reclen: uint32) {
+    var minor: uint32 = 0xffffffff;
+    var exid: bool = False;
+    # First call of this program/version/minor/flavor combination on the connection.
+    var is_new: bool = False;
+    # Credential flavor as reported: 0xffffffff for a NULL-procedure call with
+    # AUTH_NONE (a ping, which says nothing about the security in use).
+    var auth: uint32 = 0xffffffff;
+    # RPCSEC_GSS only: rpc_gss_proc_t (0 = DATA) and rpc_gss_service_t
+    # (1 none, 2 integrity, 3 privacy).
+    var gss_proc: uint32 = 0;
+    var gss_service: uint32 = 0;
+    # NFSv4 COMPOUND whose arguments are readable (not GSS control, not krb5p).
+    var is_compound: bool = False;
+    # Arguments wrapped in rpc_gss_integ_data: 4-byte length + 4-byte seq_num first.
+    var integ: bool = False;
+
+    # The record header pattern has already matched rpcvers == 2.
+    var rpcvers: uint32 = 2;
+
+    prog: uint32;
+    vers: uint32;
+    proc: uint32;
+    cred: OpaqueAuth {
+        if ( self.cred.flavor == 6 ) {
+            local off: uint64 = 4;      # skip the credential version
+            local ok = True;
+            self.gss_proc = get32(self.cred.body, off, ok);
+            skipn(self.cred.body, off, ok, 4);
+            self.gss_service = get32(self.cred.body, off, ok);
+        }
+        if ( ! (self.cred.flavor == 0 && self.proc == 0) )
+            self.auth = self.cred.flavor;
+        self.integ = (self.cred.flavor == 6 && self.gss_service == 2);
+        self.is_compound = (self.prog == 100003 && self.vers == 4 && self.proc == 1
+                            && ! (self.cred.flavor == 6 && (self.gss_proc != 0 || self.gss_service == 3 || self.gss_service == 0)));
+    }
+    verf: OpaqueAuth;
+    : skip bytes &size=8 if (self.is_compound && self.integ);
+    comp: Compound(ctx, xid, reclen) if (self.is_compound) {
+        self.minor = self.comp.minorversion;
+        self.exid = self.comp.is_exid;
+    }
+
+    # Remember the call if its reply is wanted. Nothing is reported from a call alone:
+    # a program/version/flavor combination counts only once the server has answered
+    # such a call successfully (see ReplyInfo).
+    on %done {
+        if ( self.rpcvers == 2 ) {
+            local key = (self.prog, self.vers, self.minor, self.auth, self.gss_service);
+            if ( key !in ctx.called && |ctx.called| < MAX_SEEN ) {
+                add ctx.called[key];
+                self.is_new = True;
+            }
+            local unseen = (key !in ctx.seen);
+            if ( unseen || self.exid || (self.integ && xid in ctx.flagged) ) {
+                if ( |ctx.calls| >= MAX_CALLS )
+                    ctx.calls.clear();
+                local ci: CallInfo;
+                ci.prog = self.prog;
+                ci.vers = self.vers;
+                ci.minor = self.minor;
+                ci.auth = self.auth;
+                ci.gss_service = self.gss_service;
+                ci.unseen = unseen;
+                ci.integ = self.integ;
+                ci.compound = self.is_compound;
+                ci.exid = self.exid;
+                ctx.calls[xid] = ci;
+            }
+        }
+    }
+};
+
+type ChannelAttrs = unit {
+    headerpadsize: uint32;
+    maxrequestsize: uint32;
+    maxresponsesize: uint32;
+    maxresponsesize_cached: uint32;
+    maxoperations: uint32;
+    maxrequests: uint32;
+};
+
+type CreateSessionArgs = unit {
+    clientid: uint64;
+    sequence: uint32;
+    flags: uint32;
+    fore: ChannelAttrs;
+};
+
+type SequenceArgs = unit {
+    sessionid: skip bytes &size=16;
+    sequenceid: uint32;
+    slotid: uint32;
+    highest_slotid: uint32;
+    cachethis: uint32;
+};
+
+type Compound = unit(ctx: Ctx&, xid_arg: uint32, reclen: uint32) {
+
+    var xid: uint32;
+    var first_op: uint32 = 0;
+    var second_op: uint32 = 0;
+    var cachethis: bool = False;
+    var has_cs: bool = False;
+    var cs_maxresp_cached: uint32 = 0;
+    var cs_maxresp: uint32 = 0;
+    var cs_maxreq: uint32 = 0;
+    # Client identification from EXCHANGE_ID (op 42) or SETCLIENTID (op 35).
+    var has_client: bool = False;
+    var is_exid: bool = False;
+    var client_owner: bytes;
+    var client_impl_domain: bytes;
+    var client_impl_name: bytes;
+
+    on %init { self.xid = xid_arg; }
+    on %done { spicy::accept_input(); }
+
+    taglen: uint32;
+    : skip bytes &size=pad4(self.taglen);
+    minorversion: uint32;
+    numops: uint32;
+
+    op1: uint32 if (self.numops > 0) { self.first_op = $$; }
+    seq: SequenceArgs if (self.numops > 0 && self.first_op == 53) {
+        self.cachethis = (self.seq.cachethis != 0);
+        if ( self.cachethis && self.taglen > 0 )
+            add ctx.flagged[self.xid];
+    }
+    cs1: CreateSessionArgs if (self.numops > 0 && self.first_op == 43) {
+        self.has_cs = True;
+        self.cs_maxresp_cached = self.cs1.fore.maxresponsesize_cached;
+        self.cs_maxresp = self.cs1.fore.maxresponsesize;
+        self.cs_maxreq = self.cs1.fore.maxrequestsize;
+    }
+    idargs: bytes &eod if (self.numops > 0 && (self.first_op == 42 || self.first_op == 35) && reclen <= MAX_ID_RECORD) {
+        local off: uint64 = 8;          # co_verifier / client verifier
+        local ok = True;
+        self.client_owner = getopaque($$, off, ok, 1024);
+        self.has_client = ok;
+        if ( self.first_op == 42 ) {
+            skipn($$, off, ok, 4);      # eia_flags
+            skip_state_protect($$, off, ok);
+            if ( get32($$, off, ok) > 0 ) {
+                local d = getopaque($$, off, ok, 1024);
+                local n = getopaque($$, off, ok, 1024);
+                if ( ok ) {
+                    self.client_impl_domain = d;
+                    self.client_impl_name = n;
+                }
+            }
+            self.is_exid = True;
+        }
+    }
+    op2: uint32 if (self.numops > 1 && self.first_op == 53) { self.second_op = $$; }
+    cs2: CreateSessionArgs if (self.numops > 1 && self.first_op == 53 && self.second_op == 43) {
+        self.has_cs = True;
+        self.cs_maxresp_cached = self.cs2.fore.maxresponsesize_cached;
+        self.cs_maxresp = self.cs2.fore.maxresponsesize;
+        self.cs_maxreq = self.cs2.fore.maxrequestsize;
+    }
+};
+
+type Reply = unit(ctx: Ctx&, reclen: uint32, xid: uint32, reply_stat: uint32) {
+    info: ReplyInfo(ctx, xid, reclen, reply_stat) if (xid in ctx.flagged || xid in ctx.calls);
+    : skip bytes &eod;
+};
+
+function min32(a: uint32, b: uint32) : uint32 {
+    if ( a < b )
+        return a;
+    return b;
+}
+
+# The reply to a call whose outcome matters. Decoded from the first MAX_REPLY bytes of
+# the record with the bounds-checked readers, so a short or odd reply cannot stop the
+# parser. Serves three purposes:
+#   - flagged SEQUENCE calls: reply_stat and COMPOUND status (flagged_reply event);
+#   - confirmation: the first successful answer for a program/version/minor/flavor
+#     combination (rpc_version event). "Successful" is MSG_ACCEPTED with accept_stat
+#     SUCCESS and, for a readable COMPOUND, a status other than
+#     NFS4ERR_MINOR_VERS_MISMATCH;
+#   - EXCHANGE_ID as first operation, status NFS4_OK: server identity (server_id event).
+type ReplyInfo = unit(ctx: Ctx&, xid_arg: uint32, reclen: uint32, rs: uint32) {
+    var xid: uint32;
+    var is_flagged: bool = False;
+    var reply_stat: uint32 = 0xffffffff;
+    var status: uint32 = 0xffffffff;
+
+    var confirmed: bool = False;
+    # The server answered the call but refused it: MSG_DENIED, an accept_stat other
+    # than SUCCESS, or NFS4ERR_MINOR_VERS_MISMATCH.
+    var refused: bool = False;
+    var prog: uint32 = 0;
+    var vers: uint32 = 0;
+    var minor: uint32 = 0xffffffff;
+    var auth: uint32 = 0xffffffff;
+    var gss_service: uint32 = 0;
+
+    var has_server: bool = False;
+    var flags: uint32 = 0;
+    var major_id: bytes;
+    var scope: bytes;
+    var impl_domain: bytes;
+    var impl_name: bytes;
+
+    on %init { self.xid = xid_arg; }
+
+    # Everything after reply_stat, which the record header pattern has consumed.
+    data: bytes &size=min32(rest(reclen, 12), MAX_REPLY) {
+        local off: uint64 = 0;
+        local ok = True;
+        local accepted = False;
+        local refused_stat = False;                 # accept_stat read and not SUCCESS
+        local have_call = (self.xid in ctx.calls);
+        local ci: CallInfo;
+        if ( have_call )
+            ci = ctx.calls[self.xid];
+        # Flagged calls are readable COMPOUNDs even when not in ctx.calls.
+        local compound = (self.xid in ctx.flagged || (have_call && ci.compound));
+
+        self.reply_stat = rs;
+        if ( rs == 0 ) {                      # MSG_ACCEPTED
+            skipn($$, off, ok, 4);                  # verifier flavor
+            getopaque($$, off, ok, 400);            # verifier body
+            local as = get32($$, off, ok);
+            accepted = (ok && as == 0);             # SUCCESS
+            refused_stat = (ok && as != 0);
+        }
+
+        if ( accepted && compound ) {
+            if ( have_call && ci.integ )
+                skipn($$, off, ok, 8);              # rpc_gss_integ_data length + seq_num
+            local st = get32($$, off, ok);
+            if ( ok )
+                self.status = st;
+            else
+                accepted = False;
+        }
+
+        if ( self.xid in ctx.flagged ) {
+            self.is_flagged = True;
+            delete ctx.flagged[self.xid];
+        }
+
+        if ( have_call ) {
+            delete ctx.calls[self.xid];
+
+            if ( ci.unseen ) {
+                self.prog = ci.prog;
+                self.vers = ci.vers;
+                self.minor = ci.minor;
+                self.auth = ci.auth;
+                self.gss_service = ci.gss_service;
+                local key = (ci.prog, ci.vers, ci.minor, ci.auth, ci.gss_service);
+
+                if ( accepted && ! (compound && self.status == NFS4ERR_MINOR_VERS_MISMATCH) ) {
+                    if ( key !in ctx.seen && |ctx.seen| < MAX_SEEN ) {
+                        add ctx.seen[key];
+                        self.confirmed = True;
+                    }
+                }
+                else if ( rs == 1 || refused_stat || (accepted && compound && self.status == NFS4ERR_MINOR_VERS_MISMATCH) )
+                    self.refused = (key !in ctx.seen);
+            }
+
+            if ( accepted && ci.exid && self.status == 0 ) {
+                getopaque($$, off, ok, 1024);           # tag
+                if ( get32($$, off, ok) == 0 )          # resarray length
+                    ok = False;
+                if ( get32($$, off, ok) != 42 )         # first result: EXCHANGE_ID
+                    ok = False;
+                if ( get32($$, off, ok) != 0 )          # eir_status
+                    ok = False;
+                skipn($$, off, ok, 12);                 # eir_clientid, eir_sequenceid
+                local flags = get32($$, off, ok);
+                skip_state_protect($$, off, ok);
+                skipn($$, off, ok, 8);                  # so_minor_id
+                local major = getopaque($$, off, ok, 1024);
+                local scope = getopaque($$, off, ok, 1024);
+                if ( ok ) {
+                    self.has_server = True;
+                    self.flags = flags;
+                    self.major_id = major;
+                    self.scope = scope;
+                    if ( get32($$, off, ok) > 0 ) {
+                        local d = getopaque($$, off, ok, 1024);
+                        local n = getopaque($$, off, ok, 1024);
+                        if ( ok ) {
+                            self.impl_domain = d;
+                            self.impl_name = n;
+                        }
+                    }
+                }
+            }
+        }
+    }
+};

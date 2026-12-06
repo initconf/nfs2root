@@ -1,0 +1,3 @@
+#!/bin/sh
+# @TEST-REQUIRES helper: succeeds if this Zeek has the ZeroMQ cluster backend.
+zeek -N Zeek::Cluster_Backend_ZeroMQ >/dev/null 2>&1
