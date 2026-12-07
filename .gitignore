@@ -1,4 +1,3 @@
 build/
 tests/.btest.failed.dat
 tests/.tmp/
-scripts/analyzer-path.zeek

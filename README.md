@@ -162,21 +162,26 @@ Then add to `site/local.zeek`:
 ```
 
 Requirements: Zeek ≥ 7.0 built with Spicy (`spicyz` on PATH). zkg runs `./build.sh`, which
-compiles the analyzer into `build/nfs4det.hlto` and writes `scripts/analyzer-path.zeek`. Loading
-the package loads the analyzer through that file, so nothing else goes in `local.zeek`.
+compiles the analyzer into `build/nfs4det.hlto`, and copies it into Zeek's plugin directory
+(`plugin_dir = build`). Zeek loads it from there at startup, so nothing else goes in
+`local.zeek`.
 
-**Installing without zkg?** Build it once on the Zeek host, then load the scripts:
+**Installing without zkg?** Build it once on the Zeek host, then put `build/` on Zeek's plugin
+path and load the scripts:
 
 ```sh
 ./build.sh            # or: ./build.sh /opt/zeek/bin/spicyz
+export ZEEK_PLUGIN_PATH=/path/to/nfs2root/build
 ```
 
 ```zeek
 @load /path/to/nfs2root/scripts
 ```
 
-If `scripts/analyzer-path.zeek` is missing, Zeek stops at startup instead of running without the
-analyzer. Rerun `./build.sh` after moving the package or upgrading Zeek.
+You can also copy `build/nfs4det.hlto` into a directory already on Zeek's plugin path. If Zeek
+can't find the analyzer, it stops at startup with an unknown-identifier error for
+`Analyzer::ANALYZER_NFS4DET` instead of running without it. Rerun `./build.sh` after upgrading
+Zeek.
 
 ## Tuning
 

@@ -3,6 +3,17 @@
 Releases are git tags. Each section below is the public release note for that
 tag.
 
+## 1.0.1
+
+Fixed:
+
+- The analyzer is loaded from Zeek's plugin path, where zkg's `plugin_dir` copy puts it.
+  `build.sh` no longer generates `scripts/analyzer-path.zeek`, which loaded the `.hlto` by the
+  absolute path of the directory it was built in and stopped Zeek whenever that directory was
+  moved or cleaned up after install (container images, staged installs, zkg bundles). A missing
+  analyzer still stops Zeek at startup: `main.zeek` refers to `Analyzer::ANALYZER_NFS4DET`.
+- Installing without zkg now means putting `build/` on `ZEEK_PLUGIN_PATH` (see README).
+
 ## 1.0.0
 
 `nfs_version.log` is now an inventory of NFS servers, and the analyzer recovers
