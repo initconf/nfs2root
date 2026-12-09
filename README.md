@@ -190,6 +190,32 @@ redef NFS4Det::tag_threshold = 1;
 
 Both are `option`s, so you can also change them at runtime with the Config framework.
 
+### Site configuration file
+
+Instead of `redef`s you can keep your values in a config file, with no further line in
+`local.zeek`: copy `scripts/site/site.cfg.example` to `scripts/site/site.cfg` and edit it.
+Loading the package is then enough; its `__load__.zeek` sees the file and registers it with
+Zeek's Config framework. `site.cfg` is ignored by git, and the public package never contains
+one. The file has to exist when Zeek starts.
+
+With `zkg`, keep the file outside the installed package (an upgrade replaces that directory)
+and register it yourself:
+
+```zeek
+redef Config::config_files += { "/etc/zeek/nfs2root.cfg" };
+```
+
+What to know:
+
+- It can set `NFS4Det::small_cached_threshold`, `NFS4Det::tag_threshold`,
+  `NFSVersion::dedup_interval` and `NFSVersion::report_delay` (intervals in seconds).
+- A value in the file replaces the option's value, including one set by `redef`.
+- A line that is added or changed takes effect within seconds. A line that is removed or
+  commented out does not: the option keeps its last value until Zeek restarts.
+- Format: option name, a TAB, the value; no comment after a value. A line that cannot be read
+  is skipped with a warning in `reporter.log`: check `config.log` after a change.
+- Setting `NFS2ROOT_NO_SITE` in Zeek's environment switches the automatic loading off.
+
 **Recommendation:** run for a few days, check the `maxresp_cached` values in `nfs4det.log`
 `create_session` rows, and confirm your legitimate clients sit well above the threshold
 before you route these notices to anyone's pager.

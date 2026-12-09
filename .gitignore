@@ -1,3 +1,8 @@
+# Site configs hold real local values: never commit them by accident. Only the
+# *.cfg.example templates (and the btest config) are tracked by default.
+*.cfg
+!*.cfg.example
+!tests/btest.cfg
 build/
 tests/.btest.failed.dat
 tests/.tmp/

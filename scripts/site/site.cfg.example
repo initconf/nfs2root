@@ -1,0 +1,27 @@
+# nfs2root: site configuration template (Zeek Config framework).
+#
+# Copy this file to site.cfg next to it: the package then reads it on its own, with no extra
+# @load. Or keep it somewhere else (e.g. /etc/zeek/nfs2root.cfg; do this with zkg, whose upgrades
+# replace this directory) and add to local.zeek:
+#
+#     redef Config::config_files += { "/etc/zeek/nfs2root.cfg" };
+#
+# A line that is added or changed takes effect within seconds. A line that is removed or commented
+# out does NOT take effect until Zeek restarts: the option keeps its last value.
+# Format: "<option><TAB><value>": full Module::name, no "=" or ";", no comment after the value;
+# intervals in seconds. A line that cannot be read is skipped with a warning in reporter.log: check
+# config.log after a change.
+# A value here replaces the option's value, including one set by redef in local.zeek.
+# The values below are the package defaults.
+
+# --- Detection thresholds ----------------------------------------------------
+# Flag CREATE_SESSION when ca_maxresponsesize_cached is at or below this many bytes.
+NFS4Det::small_cached_threshold	256
+# Flag cache-this SEQUENCEs whose tag is at least this many bytes.
+NFS4Det::tag_threshold	1
+
+# --- nfs_version.log ---------------------------------------------------------
+# How often a given server/version/details combination may be logged again (seconds).
+#NFSVersion::dedup_interval	86400
+# How long to collect details on a connection before writing its rows (seconds).
+#NFSVersion::report_delay	10

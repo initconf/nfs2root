@@ -3,6 +3,18 @@
 Releases are git tags. Each section below is the public release note for that
 tag.
 
+## 1.1.0
+
+Site configuration without a second `@load`.
+
+- New `scripts/site/site.cfg.example`. Saved as `scripts/site/site.cfg`, it is read through Zeek's
+  Config framework whenever the package is loaded; the package's `__load__.zeek` checks for the
+  file. It sets the thresholds and the `nfs_version.log` intervals, and a line that is added or
+  changed takes effect without a restart.
+- Without the file nothing changes.
+- `NFS2ROOT_NO_SITE` in Zeek's environment switches this off; the tests set it so that they give
+  the same results with and without a site file.
+
 ## 1.0.0
 
 `nfs_version.log` is now an inventory of NFS servers, and the analyzer recovers
