@@ -3,6 +3,17 @@
 Releases are git tags. Each section below is the public release note for that
 tag.
 
+## 1.2.1
+
+Documentation only; the scripts and the analyzer are unchanged.
+
+- README: installing on a cluster managed by ZeekControl (install on the manager, then
+  `zeekctl deploy`; `SitePolicyPath` and `SitePluginPath` when zkg uses other directories), how to
+  upgrade, and how to set `ZEEK_PLUGIN_PATH` under ZeekControl for an install without zkg.
+- README: `NFS4Det::ports` is described under Tuning. It is read once at startup and cannot be
+  changed at runtime or from the site configuration file.
+- README: states what has not been verified (a multi-host cluster install, Zeek older than 9.0.0).
+
 ## 1.2.0
 
 The analyzer's ports can be changed.

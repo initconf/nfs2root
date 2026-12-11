@@ -13,6 +13,7 @@
 # config.log after a change.
 # A value here replaces the option's value, including one set by redef in local.zeek.
 # The values below are the package defaults.
+# NFS4Det::ports cannot be set here: it is read once at startup. Use a redef in local.zeek.
 
 # --- Detection thresholds ----------------------------------------------------
 # Flag CREATE_SESSION when ca_maxresponsesize_cached is at or below this many bytes.

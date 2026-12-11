@@ -145,8 +145,6 @@ Things to know when reading it:
 redef NFSVersion::dedup_interval = 24hr;
 # How long to collect details on a connection before writing its rows (default 10 s).
 redef NFSVersion::report_delay = 10sec;
-# NFS servers on another TCP port: attach the analyzer there too (default 2049/tcp only).
-redef NFS4Det::ports += { 12049/tcp };
 ```
 
 ---
@@ -168,6 +166,19 @@ compiles the analyzer into `build/nfs4det.hlto`, and copies it into Zeek's plugi
 (`plugin_dir = build`). Zeek loads it from there at startup, so nothing else goes in
 `local.zeek`.
 
+To upgrade: `zkg refresh && zkg upgrade nfs2root`. The scripts and the analyzer belong to the
+same release; zkg installs them together.
+
+**On a cluster** managed by ZeekControl, install on the manager and run `zeekctl deploy`.
+ZeekControl copies zkg's scripts and plugins to the other hosts, so there is no need to run
+zkg on each of them. This relies on zkg and ZeekControl using the same directories, which is
+the case with zkg's default configuration. If `zkg config` shows a `script_dir` or
+`plugin_dir` outside Zeek's own `site` and `plugins` directories, set `SitePolicyPath` and
+`SitePluginPath` in `zeekctl.cfg` to match. Every host must run the same Zeek build. If Zeek
+on a host stops with an unknown-identifier error for `Analyzer::ANALYZER_NFS4DET`, the
+analyzer did not reach that host. Versions before 1.1.1 failed on the other hosts of a
+cluster; upgrade.
+
 **Installing without zkg?** Build it once on the Zeek host, then put `build/` on Zeek's plugin
 path and load the scripts:
 
@@ -180,10 +191,12 @@ export ZEEK_PLUGIN_PATH=/path/to/nfs2root/build
 @load /path/to/nfs2root/scripts
 ```
 
-You can also copy `build/nfs4det.hlto` into a directory already on Zeek's plugin path. If Zeek
-can't find the analyzer, it stops at startup with an unknown-identifier error for
-`Analyzer::ANALYZER_NFS4DET` instead of running without it. Rerun `./build.sh` after upgrading
-Zeek.
+You can also copy `build/nfs4det.hlto` into a directory already on Zeek's plugin path. With
+ZeekControl, set the variable in `zeekctl.cfg` (`env_vars = ZEEK_PLUGIN_PATH=...`; add to an
+existing value with `:`), and make sure the directory exists on every host. If Zeek can't find
+the analyzer, it stops at startup with an unknown-identifier error for
+`Analyzer::ANALYZER_NFS4DET` instead of running without it; `zeekctl check` shows this before
+a restart. Rerun `./build.sh` after upgrading Zeek or the package.
 
 ## Tuning
 
@@ -196,6 +209,14 @@ redef NFS4Det::tag_threshold = 1;
 ```
 
 Both are `option`s, so you can also change them at runtime with the Config framework.
+
+```zeek
+# NFS servers on another TCP port: attach the analyzer there too (default 2049/tcp only).
+redef NFS4Det::ports += { 12049/tcp };
+```
+
+`NFS4Det::ports` is read once, when Zeek starts: set it with `redef` in `local.zeek`. It
+cannot be changed at runtime or from the site configuration file.
 
 ### Site configuration file
 
@@ -231,10 +252,10 @@ before you route these notices to anyone's pager.
 
 ## How it works
 
-A small [Spicy](https://docs.zeek.org/projects/spicy/) analyzer is attached to 2049/tcp (`NFS4Det::ports`). It
-parses only what it needs: the ONC RPC call header with its credential, and the first one or
-two operations of each NFSv4 COMPOUND. Everything else, including all file data, is skipped.
-This keeps it cheap on busy NFS links.
+A small [Spicy](https://docs.zeek.org/projects/spicy/) analyzer is attached to 2049/tcp
+(`NFS4Det::ports`). It parses only what it needs: the ONC RPC call header with its credential,
+and the first one or two operations of each NFSv4 COMPOUND. Everything else, including all
+file data, is skipped. This keeps it cheap on busy NFS links.
 
 Replies are looked at only when their outcome matters: the reply to a flagged SEQUENCE, the
 first reply for each program, version and security flavor on a connection (this is what
@@ -266,6 +287,8 @@ Know what this package **can't** see:
 - **Encrypted NFS:** RPC-over-TLS (`xprtsec=tls`) and Kerberos privacy (`krb5p`). Kerberos
   integrity (`krb5i`) is read through, but that path is tested only on synthetic traces.
 - **NFS over UDP:** the analyzer is attached to TCP ports only.
+- **NFS on a port not in `NFS4Det::ports`:** the analyzer is attached by port, not by
+  recognising the protocol. The default is 2049/tcp.
 - **Multi-fragment RPC records:** only the first fragment of a call is parsed, and a
   fragmented reply is not parsed at all. Linux clients and servers send one fragment.
 - **Calls and replies lost to packet drops:** the analyzer recovers afterwards, but what
@@ -308,7 +331,11 @@ server produce exactly one `nfs_version.log` row. The inventory test covers ever
 `nfs_version.log` column and the cases that must add no row (refused and denied calls). The
 coverage test covers unconfirmed rows and parser recovery: one-way capture, lost reply
 packets, a non-RPC record ahead of the exploit requests, and a connection picked up
-mid-record.
+mid-record. Three tests cover installation: `autoload` (the analyzer file alone in a plugin
+directory is enough, as zkg leaves it), `no-analyzer` (without it Zeek refuses to start) and
+`ports` (the analyzer follows `NFS4Det::ports`).
+
+Not yet verified: an install on a multi-host cluster, and any Zeek older than 9.0.0.
 
 To rebuild the test traces after editing the generator:
 
