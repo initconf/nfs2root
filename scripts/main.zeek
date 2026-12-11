@@ -28,6 +28,11 @@
 
 module NFS4Det;
 
+## The analyzer's tag. Zeek defines it only when nfs4det.hlto was loaded from the plugin path,
+## so a missing or unloadable analyzer stops Zeek at startup ("unknown identifier") instead of
+## letting these scripts run and log nothing.
+const analyzer_tag = Analyzer::ANALYZER_NFS4DET;
+
 export {
 	redef enum Log::ID += { LOG };
 

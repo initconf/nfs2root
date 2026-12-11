@@ -1,9 +1,6 @@
-# Loading this package loads the Spicy analyzer too. Zeek cannot @load an .hlto by a
-# relative path, so ./build.sh writes analyzer-path.zeek with the absolute path of the
-# analyzer it built. If that file is missing, Zeek stops at startup: run ./build.sh
-# (zkg does this through build_command). Keep this a generated file: a path written
-# here by hand is specific to one machine.
-@load ./analyzer-path.zeek
+# The Spicy analyzer (nfs4det.hlto) is not loaded from here: Zeek loads it from its plugin path
+# at startup (zkg installs it there through plugin_dir). main.zeek refers to the analyzer's tag,
+# so if the analyzer is missing, Zeek stops at startup instead of running without it.
 @load ./main.zeek
 
 # Site configuration, picked up without a second @load: if scripts/site/site.cfg exists, the site
