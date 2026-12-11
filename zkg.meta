@@ -4,6 +4,6 @@ script_dir = scripts
 plugin_dir = build
 build_command = ./build.sh
 test_command = cd tests && btest -d
-version = 1.1.1
+version = 1.2.0
 tags = linux, kernel, nfs, nfsv3, nfsv4, nfsd, rpc, inventory, spicy, cve-2026-99362
 depends = zeek >=7.0.0

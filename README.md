@@ -145,6 +145,8 @@ Things to know when reading it:
 redef NFSVersion::dedup_interval = 24hr;
 # How long to collect details on a connection before writing its rows (default 10 s).
 redef NFSVersion::report_delay = 10sec;
+# NFS servers on another TCP port: attach the analyzer there too (default 2049/tcp only).
+redef NFS4Det::ports += { 12049/tcp };
 ```
 
 ---
@@ -229,7 +231,7 @@ before you route these notices to anyone's pager.
 
 ## How it works
 
-A small [Spicy](https://docs.zeek.org/projects/spicy/) analyzer is attached to 2049/tcp. It
+A small [Spicy](https://docs.zeek.org/projects/spicy/) analyzer is attached to 2049/tcp (`NFS4Det::ports`). It
 parses only what it needs: the ONC RPC call header with its credential, and the first one or
 two operations of each NFSv4 COMPOUND. Everything else, including all file data, is skipped.
 This keeps it cheap on busy NFS links.
@@ -244,7 +246,7 @@ does not stop the analyzer.
 a lost packet, a record that is not an RPC message, or a connection picked up mid-stream,
 it searches forward for the next RPC record header and carries on. Detection therefore
 still works when junk is sent ahead of the exploit requests. The package also marks
-2049/tcp as a likely server port, so Zeek gets the direction right for a connection whose
+its ports as likely server ports, so Zeek gets the direction right for a connection whose
 first captured packet came from the server (`conn.log` shows `^` in `history` for these).
 
 **In a cluster:** detection state is kept per connection, so each worker raises its own
@@ -263,7 +265,7 @@ Know what this package **can't** see:
   (`BIND_CONN_TO_SESSION`). Step 1 and step 2 then look unrelated.
 - **Encrypted NFS:** RPC-over-TLS (`xprtsec=tls`) and Kerberos privacy (`krb5p`). Kerberos
   integrity (`krb5i`) is read through, but that path is tested only on synthetic traces.
-- **NFS over UDP:** the analyzer is attached to 2049/tcp only.
+- **NFS over UDP:** the analyzer is attached to TCP ports only.
 - **Multi-fragment RPC records:** only the first fragment of a call is parsed, and a
   fragmented reply is not parsed at all. Linux clients and servers send one fragment.
 - **Calls and replies lost to packet drops:** the analyzer recovers afterwards, but what
@@ -301,7 +303,7 @@ they run on a binary install or in a container (this is what `zkg install` runs)
 file, the baseline canonifier and the cluster test's helpers live under `tests/`. The
 cluster test is skipped on a Zeek without the ZeroMQ cluster backend.
 
-All 11 btests pass on Zeek 9.0.0. The cluster test checks that two workers seeing the same
+All 12 btests pass on Zeek 9.0.0. The cluster test checks that two workers seeing the same
 server produce exactly one `nfs_version.log` row. The inventory test covers every
 `nfs_version.log` column and the cases that must add no row (refused and denied calls). The
 coverage test covers unconfirmed rows and parser recovery: one-way capture, lost reply

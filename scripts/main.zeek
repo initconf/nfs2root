@@ -28,13 +28,13 @@
 
 module NFS4Det;
 
-## The analyzer's tag. Zeek defines it only when nfs4det.hlto was loaded from the plugin path,
-## so a missing or unloadable analyzer stops Zeek at startup ("unknown identifier") instead of
-## letting these scripts run and log nothing.
-const analyzer_tag = Analyzer::ANALYZER_NFS4DET;
-
 export {
 	redef enum Log::ID += { LOG };
+
+	## TCP ports the analyzer is attached to. Add a port with
+	## ``redef NFS4Det::ports += { 12049/tcp };`` for servers that do not use 2049.
+	## The ports are also marked as likely server ports.
+	const ports: set[port] = { 2049/tcp } &redef;
 
 	redef enum Notice::Type += {
 		## CREATE_SESSION asked for a fore-channel cached-reply size at or
@@ -263,7 +263,7 @@ global settle: event(c: connection);
 # sees as the originator unless the other port is a likely server port. Without this,
 # such a connection whose first seen packet came from the server is parsed backwards
 # and yields nothing.
-redef likely_server_ports += { 2049/tcp };
+redef likely_server_ports += { NFS4Det::ports };
 
 event zeek_init() &priority=5
 	{
@@ -597,6 +597,10 @@ redef record connection += {
 event zeek_init() &priority=5
 	{
 	Log::create_stream(NFS4Det::LOG, [$columns=Info, $ev=log_nfs4det, $path="nfs4det"]);
+	# Analyzer::ANALYZER_NFS4DET exists only when nfs4det.hlto was loaded from the plugin
+	# path, so a missing or unloadable analyzer stops Zeek at startup ("unknown
+	# identifier") instead of letting these scripts run and log nothing.
+	Analyzer::register_for_ports(Analyzer::ANALYZER_NFS4DET, ports);
 	}
 
 function state(c: connection): State

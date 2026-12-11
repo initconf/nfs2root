@@ -3,8 +3,8 @@
 
 protocol analyzer NFS4Det over TCP:
     parse originator with NFS4Det::Calls,
-    parse responder with NFS4Det::Replies,
-    port 2049/tcp;
+    parse responder with NFS4Det::Replies;
+# No port here: scripts/main.zeek attaches the analyzer to NFS4Det::ports, which can be redef'ed.
 
 # One event per NFSv4 COMPOUND call (prog 100003, vers 4, proc 1).
 on NFS4Det::Compound -> event NFS4Det::compound_call($conn, self.xid, self.minorversion,

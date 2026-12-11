@@ -3,6 +3,18 @@
 Releases are git tags. Each section below is the public release note for that
 tag.
 
+## 1.2.0
+
+The analyzer's ports can be changed.
+
+- New `NFS4Det::ports` (default `{ 2049/tcp }`). The script attaches the analyzer to these ports
+  and marks them as likely server ports; the port is no longer fixed in the analyzer's `.evt`
+  file. For NFS servers on another port: `redef NFS4Det::ports += { 12049/tcp };`
+- Nothing changes for an install that uses the default port.
+- The scripts and the analyzer must be from the same release: an older script with the 1.2.0
+  `.hlto` attaches the analyzer to no port. zkg always installs them together.
+- New test `ports`.
+
 ## 1.1.1
 
 The analyzer is loaded from Zeek's plugin path. Contributed by Seth Grover (@mmguero).
