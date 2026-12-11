@@ -3,6 +3,15 @@
 Releases are git tags. Each section below is the public release note for that
 tag.
 
+## 1.2.2
+
+Documentation only; the scripts and the analyzer are unchanged.
+
+- README: the Install section is rewritten as steps. With zkg; without zkg (build, copy the
+  analyzer into Zeek's plugin directory, check with `zeek -NN`, load the scripts, `zeekctl check`,
+  `zeekctl deploy`); on a cluster (install on the manager only, what `zeekctl deploy` copies, NFS
+  mode, how to check a worker on another host); and what to expect in the logs afterwards.
+
 ## 1.2.1
 
 Documentation only; the scripts and the analyzer are unchanged.

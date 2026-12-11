@@ -151,7 +151,20 @@ redef NFSVersion::report_delay = 10sec;
 
 ## Install
 
-```
+Requirements: Zeek ≥ 7.0 built with Spicy, and `spicyz` on PATH on the host where you build.
+
+The package has two parts, and both must be in place:
+
+- the **scripts** (`scripts/`), which you load from `local.zeek`;
+- the **compiled analyzer** (`build/nfs4det.hlto`), which Zeek loads by itself from its plugin
+  directory. No script names the file's path.
+
+If the analyzer is missing, Zeek refuses to start with an unknown-identifier error for
+`Analyzer::ANALYZER_NFS4DET`. It never runs silently without it.
+
+### With zkg
+
+```sh
 zkg install https://github.com/initconf/nfs2root
 ```
 
@@ -161,42 +174,90 @@ Then add to `site/local.zeek`:
 @load nfs2root
 ```
 
-Requirements: Zeek ≥ 7.0 built with Spicy (`spicyz` on PATH). zkg runs `./build.sh`, which
-compiles the analyzer into `build/nfs4det.hlto`, and copies it into Zeek's plugin directory
-(`plugin_dir = build`). Zeek loads it from there at startup, so nothing else goes in
-`local.zeek`.
+zkg runs `./build.sh` and copies the analyzer into Zeek's plugin directory, so there is
+nothing else to do. To upgrade: `zkg refresh && zkg upgrade nfs2root`.
 
-To upgrade: `zkg refresh && zkg upgrade nfs2root`. The scripts and the analyzer belong to the
-same release; zkg installs them together.
+### Without zkg
 
-**On a cluster** managed by ZeekControl, install on the manager and run `zeekctl deploy`.
-ZeekControl copies zkg's scripts and plugins to the other hosts, so there is no need to run
-zkg on each of them. This relies on zkg and ZeekControl using the same directories, which is
-the case with zkg's default configuration. If `zkg config` shows a `script_dir` or
-`plugin_dir` outside Zeek's own `site` and `plugins` directories, set `SitePolicyPath` and
-`SitePluginPath` in `zeekctl.cfg` to match. Every host must run the same Zeek build. If Zeek
-on a host stops with an unknown-identifier error for `Analyzer::ANALYZER_NFS4DET`, the
-analyzer did not reach that host. Versions before 1.1.1 failed on the other hosts of a
-cluster; upgrade.
+Do this on the Zeek host (on a cluster: on the manager).
 
-**Installing without zkg?** Build it once on the Zeek host, then put `build/` on Zeek's plugin
-path and load the scripts:
+1. Get the package and build the analyzer:
 
-```sh
-./build.sh            # or: ./build.sh /opt/zeek/bin/spicyz
-export ZEEK_PLUGIN_PATH=/path/to/nfs2root/build
-```
+   ```sh
+   git clone https://github.com/initconf/nfs2root /path/to/nfs2root
+   cd /path/to/nfs2root
+   ./build.sh                  # or: ./build.sh /opt/zeek/bin/spicyz
+   ```
 
-```zeek
-@load /path/to/nfs2root/scripts
-```
+2. Copy the analyzer into Zeek's plugin directory:
 
-You can also copy `build/nfs4det.hlto` into a directory already on Zeek's plugin path. With
-ZeekControl, set the variable in `zeekctl.cfg` (`env_vars = ZEEK_PLUGIN_PATH=...`; add to an
-existing value with `:`), and make sure the directory exists on every host. If Zeek can't find
-the analyzer, it stops at startup with an unknown-identifier error for
-`Analyzer::ANALYZER_NFS4DET` instead of running without it; `zeekctl check` shows this before
-a restart. Rerun `./build.sh` after upgrading Zeek or the package.
+   ```sh
+   mkdir -p $(zeek-config --plugin_dir)/nfs2root
+   cp build/nfs4det.hlto $(zeek-config --plugin_dir)/nfs2root/
+   ```
+
+   Do this as the account that owns the Zeek installation.
+
+3. Check that Zeek sees it. This must print a line with `ANALYZER_NFS4DET`:
+
+   ```sh
+   zeek -NN | grep -i nfs4det
+   ```
+
+4. Load the scripts from `local.zeek`:
+
+   ```zeek
+   @load /path/to/nfs2root/scripts
+   ```
+
+5. With ZeekControl, check first and then deploy:
+
+   ```sh
+   zeekctl check
+   zeekctl deploy
+   ```
+
+   If `zeekctl check` reports an unknown identifier `Analyzer::ANALYZER_NFS4DET`, the analyzer
+   is not in a plugin directory (step 2). Do not deploy until the check passes.
+
+After an upgrade of the package or of Zeek, repeat steps 1 and 2: the copy in the plugin
+directory is not updated by itself.
+
+Instead of step 2 you can leave the analyzer where it was built and add that directory to
+Zeek's plugin path: `export ZEEK_PLUGIN_PATH=/path/to/nfs2root/build`, or with ZeekControl
+`env_vars = ZEEK_PLUGIN_PATH=/path/to/nfs2root/build` in `zeekctl.cfg` (add to an existing value
+with `:`). On a cluster this works only if that directory, with the built file, exists at the
+same path on every host.
+
+### On a cluster
+
+You install on the manager only. `zeekctl deploy` copies the scripts and Zeek's plugin
+directory to the other hosts, so there is no need to build or to run zkg on each of them.
+
+- Every host must run the same Zeek build as the manager: the analyzer is compiled for it.
+- With zkg, this relies on zkg and ZeekControl using the same directories, which is the case
+  with zkg's default configuration. If `zkg config` shows a `script_dir` or `plugin_dir` outside
+  Zeek's own `site` and `plugins` directories, set `SitePolicyPath` and `SitePluginPath` in
+  `zeekctl.cfg` to match.
+- If ZeekControl runs in NFS mode (`zeekctl config | grep -i havenfs`), it does not copy the
+  plugin directory, because it expects the Zeek installation to be shared. If it is not
+  shared, copy the `nfs2root` plugin directory to the same path on each host.
+- After the deploy, check a worker on another host, not only the manager:
+
+  ```sh
+  zeekctl status
+  ssh <worker-host> 'zeek -NN | grep -i nfs4det'
+  ```
+
+  A worker that does not start shows the reason in `zeekctl diag <worker>`.
+- Versions before 1.1.1 failed on the other hosts of a cluster; upgrade.
+
+### After installing
+
+`nfs_version.log` appears about 10 seconds after the first NFS call the sensor sees, and
+`nfs4det.log` when a client opens an NFSv4.1 session. On a network with little NFS traffic,
+empty logs right after a restart are not a failure; `zeek -NN | grep -i nfs4det` and
+`loaded_scripts.log` show whether the package is in place.
 
 ## Tuning
 
